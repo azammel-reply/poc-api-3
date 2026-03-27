@@ -43,7 +43,7 @@ jobs:
           REPO_NAME=${{ github.event.repository.name }}
           REPORT_NAME="${REPO_NAME}@${VERSION}.json"
 
-          git clone https://${HUB_PAT}@github.com/azammel-reply/central-hub-gouv-poc.git hub-repo
+          git clone -b feature/kong-runtime-v2 https://${HUB_PAT}@github.com/azammel-reply/central-hub-gouv-poc.git hub-repo
           mkdir -p hub-repo/incoming-reports
 
           # Skip push if results are identical (checksum guard)
