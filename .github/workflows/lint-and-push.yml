@@ -1,0 +1,75 @@
+name: "API Governance: Lint & Publish"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "specs/**"
+      - ".github/workflows/lint-and-push.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "specs/**"
+  workflow_dispatch:
+
+jobs:
+  lint-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Run Spectral Linter
+        run: |
+          if [ ! -f "specs/openapi.yaml" ]; then
+            echo "✅ OpenAPI spec not found (specs/openapi.yaml). Skipping linting."
+            exit 0
+          fi
+          npx -y @stoplight/spectral-cli lint specs/openapi.yaml \
+            -r https://raw.githubusercontent.com/azammel-reply/central-hub-gouv-poc/main/rulesets/owasp23-ruleset.spectral.yml \
+            -f json -o spectral-results.json || true
+
+      - name: Push Report to Central Hub
+        if: github.event_name != 'pull_request'
+        env:
+          HUB_PAT: ${{ secrets.HUB_PAT }}
+        run: |
+          git config --global user.name "Governance Bot"
+          git config --global user.email "governance-bot@reply.com"
+
+          # Extract version from OpenAPI spec (info: version: "...")
+          VERSION=$(grep -m 1 "version:" specs/openapi.yaml | awk '{print $2}' | tr -d '"' | tr -d "'")
+          VERSION=${VERSION:-unknown}
+          REPO_NAME=${{ github.event.repository.name }}
+          REPORT_NAME="${REPO_NAME}@${VERSION}.json"
+
+          git clone https://${HUB_PAT}@github.com/azammel-reply/central-hub-gouv-poc.git hub-repo
+          mkdir -p hub-repo/incoming-reports
+
+          # Skip push if results are identical (checksum guard)
+          TARGET_PATH="hub-repo/incoming-reports/${REPORT_NAME}"
+          if [ -f "$TARGET_PATH" ] && diff -q spectral-results.json "$TARGET_PATH" > /dev/null 2>&1; then
+            echo "✅ No changes for ${REPORT_NAME} — skipping push."
+            exit 0
+          fi
+
+          cp spectral-results.json "$TARGET_PATH"
+          cd hub-repo
+          git add incoming-reports/
+          git commit -m "chore(${REPO_NAME}): update lint results for ${VERSION}"
+          
+          # Retry loop to handle concurrent pushes to the central hub
+          RETRY_COUNT=0
+          MAX_RETRIES=3
+          until git push; do
+            RETRY_COUNT=$((RETRY_COUNT+1))
+            if [ $RETRY_COUNT -ge $MAX_RETRIES ]; then
+              echo "❌ Failed to push to central hub after $MAX_RETRIES attempts."
+              exit 1
+            fi
+            echo "⚠️ Push failed due to conflict. Retrying in 5 seconds... ($RETRY_COUNT/$MAX_RETRIES)"
+            sleep 5
+            git pull --rebase
+          done
+          
+          echo "📤 Linting results for ${VERSION} pushed to central hub."
